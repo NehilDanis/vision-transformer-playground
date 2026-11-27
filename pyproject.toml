@@ -13,3 +13,9 @@ license = {text = "MIT"}
 
 [tool.pdm]
 distribution = false
+
+[dependency-groups]
+notebook = [
+    "jupyterlab>=4.6.6",
+    "ipykernel>=7.4.0",
+]
