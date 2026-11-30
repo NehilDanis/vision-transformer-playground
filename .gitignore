@@ -8,3 +8,4 @@ mlflow.db
 mlruns/
 .venv/
 .ipynb_checkpoints/
+datasets/
