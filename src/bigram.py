@@ -111,6 +111,25 @@ class FeedForward(nn.Module):
         return self.net(x)
 
 
+class TransformerBlock(nn.Module):
+    """ 
+    intersperses the communication and computation
+    communication -> multi-attention heads
+    computation -> feed forward
+    """
+
+    def __init__(self, num_heads, n_embed):
+        super().__init__()
+        self.sa_heads = MultiHeadAttention(num_heads=num_heads, head_size=n_embed // num_heads)
+        self.ffwrd = FeedForward(n_embed=n_embed)
+    
+    def forward(self, x):
+        x = self.sa_heads(x)
+        # we went too fast calculating the logits, the tokens looked at each other but
+        # did not have time to think on what to make of it, hence we are adding feed forward layer
+        x = self.ffwrd(x) # this is per token level 
+        return x
+
 # super simple bigram model
 class BigramLanguageModel(nn.Module):
 
@@ -127,11 +146,11 @@ class BigramLanguageModel(nn.Module):
         # So we have a probablity assigned to each token in our vocabulary hence we are going from a token embedding to the vocab size 
         self.lm_head = nn.Linear(n_embed, vocab_size)
 
-        # Multihead attention 
-        self.sa_heads = MultiHeadAttention(4, n_embed // 4)
-
-        # simple feed forward net
-        self.ffwrd = FeedForward(n_embed=n_embed)
+        self.blocks = nn.Sequential(
+            TransformerBlock(num_heads=4, n_embed=n_embed),
+            TransformerBlock(num_heads=4, n_embed=n_embed),
+            TransformerBlock(num_heads=4, n_embed=n_embed)
+        )
 
     def forward(self, idx, targets=None):
 
@@ -143,11 +162,7 @@ class BigramLanguageModel(nn.Module):
 
         x =  token_embeddings + pos_embeddings # (B, T, C) -> broadcasting happens while summing (B, T, C) + (T, C)
         
-        x = self.sa_heads(x) # apply one head of self attention (B, T, C)
-        
-        # we went too fast calculating the logits, the tokens looked at each other but
-        # did not have time to think on what to make of it, hence we are adding feed forward layer
-        x = self.ffwrd(x) # this is per token level 
+        x = self.blocks(x)
         
         logits = self.lm_head(x) # (B,T,vocab_size)
 
