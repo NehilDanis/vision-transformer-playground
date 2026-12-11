@@ -3,14 +3,17 @@ import torch.nn as nn
 from torch.nn import functional as F
 
 # hyperparameters
-batch_size = 32 # how many independent sequences will we process in parallel?
-block_size = 8 # what is the maximum context length for predictions?
+batch_size = 64 # how many independent sequences will we process in parallel?
+block_size = 256 # what is the maximum context length for predictions?
 max_iters = 5000
 eval_interval = 500
-learning_rate = 1e-3 # self attention cannot tolerate very very high learning rates
+learning_rate = 3e-4 # self attention cannot tolerate very very high learning rates
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 eval_iters = 200
-n_embed = 32 
+n_embed = 384
+n_head = 6
+n_layer = 6 # number of transformer blocks
+dropout = 0.2 # since we are scaling up to prevent overfitting we need some regularization 
 # ------------
 
 torch.manual_seed(1337)
@@ -67,6 +70,7 @@ class Head(nn.Module):
         self.query = nn.Linear(n_embed, head_size, bias=False)
         self.value = nn.Linear(n_embed, head_size, bias=False)
         self.register_buffer('tril', torch.tril(torch.ones(block_size, block_size)))
+        self.dropout = nn.Dropout(dropout)
 
     def forward(self, x):
         B, T, C = x.shape
@@ -79,6 +83,7 @@ class Head(nn.Module):
         wei = q @ k.transpose(-2, -1) * C**-0.5 # normalized by the square root of the n_embed(C)
         wei = wei.masked_fill(self.tril[:T, :T] == 0, float('-inf')) # B, T, T -> decoder block (future does not communicate to past)
         wei = F.softmax(wei, dim = -1) # B, T, T
+        wei = self.dropout(wei)
 
         # perform weighted aggregation of the values
         v = self.value(x) # (B, T, head_size)
@@ -95,9 +100,11 @@ class MultiHeadAttention(nn.Module):
         super().__init__()
         self.heads = nn.ModuleList([Head(head_size=head_size) for _ in range(num_heads)])
         self.project = nn.Linear(n_embed, n_embed)
+        self.dropout = nn.Dropout(dropout)
+
     def forward(self, x):
         out = torch.cat([h(x) for h in self.heads], dim=-1) # dim -1 means we are concatanating over the channel dimension 
-        return self.project(out)
+        return self.dropout(self.project(out))
 
 class FeedForward(nn.Module):
     """ a simple linear layer followed by a non linearity """
@@ -107,7 +114,8 @@ class FeedForward(nn.Module):
         self.net = nn.Sequential(
             nn.Linear(n_embed, 4 * n_embed), # here 4 comes from the paper
             nn.ReLU(),
-            nn.Linear(4 * n_embed, n_embed)
+            nn.Linear(4 * n_embed, n_embed),
+            nn.Dropout(dropout)
         )
     def forward(self, x):
         return self.net(x)
@@ -156,12 +164,9 @@ class BigramLanguageModel(nn.Module):
         # So we have a probablity assigned to each token in our vocabulary hence we are going from a token embedding to the vocab size 
         self.lm_head = nn.Linear(n_embed, vocab_size)
 
-        self.blocks = nn.Sequential(
-            TransformerBlock(num_heads=4, n_embed=n_embed),
-            TransformerBlock(num_heads=4, n_embed=n_embed),
-            TransformerBlock(num_heads=4, n_embed=n_embed),
-            nn.LayerNorm(n_embed)
-        )
+
+        self.blocks = nn.Sequential(*[TransformerBlock(num_heads=n_head, n_embed=n_embed) for _ in range(n_layer)])
+        self.layer_norm_final = nn.LayerNorm(n_embed)
 
     def forward(self, idx, targets=None):
 
@@ -174,6 +179,7 @@ class BigramLanguageModel(nn.Module):
         x =  token_embeddings + pos_embeddings # (B, T, C) -> broadcasting happens while summing (B, T, C) + (T, C)
         
         x = self.blocks(x)
+        x = self.layer_norm_final(x)
         
         logits = self.lm_head(x) # (B,T,vocab_size)
 
