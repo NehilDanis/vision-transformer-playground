@@ -98,6 +98,18 @@ class MultiHeadAttention(nn.Module):
     def forward(self, x):
         return torch.cat([h(x) for h in self.heads], dim=-1) # dim -1 means we are concatanating over the channel dimension 
 
+class FeedForward(nn.Module):
+    """ a simple linear layer followed by a non linearity """
+
+    def __init__(self, n_embed):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(n_embed, n_embed),
+            nn.ReLU()
+        )
+    def forward(self, x):
+        return self.net(x)
+
 
 # super simple bigram model
 class BigramLanguageModel(nn.Module):
@@ -118,6 +130,9 @@ class BigramLanguageModel(nn.Module):
         # Multihead attention 
         self.sa_heads = MultiHeadAttention(4, n_embed // 4)
 
+        # simple feed forward net
+        self.ffwrd = FeedForward(n_embed=n_embed)
+
     def forward(self, idx, targets=None):
 
         B, T = idx.shape
@@ -129,6 +144,11 @@ class BigramLanguageModel(nn.Module):
         x =  token_embeddings + pos_embeddings # (B, T, C) -> broadcasting happens while summing (B, T, C) + (T, C)
         
         x = self.sa_heads(x) # apply one head of self attention (B, T, C)
+        
+        # we went too fast calculating the logits, the tokens looked at each other but
+        # did not have time to think on what to make of it, hence we are adding feed forward layer
+        x = self.ffwrd(x) # this is per token level 
+        
         logits = self.lm_head(x) # (B,T,vocab_size)
 
         if targets is None:
