@@ -94,9 +94,10 @@ class MultiHeadAttention(nn.Module):
     def __init__(self, num_heads, head_size):
         super().__init__()
         self.heads = nn.ModuleList([Head(head_size=head_size) for _ in range(num_heads)])
-
+        self.project = nn.Linear(n_embed, n_embed)
     def forward(self, x):
-        return torch.cat([h(x) for h in self.heads], dim=-1) # dim -1 means we are concatanating over the channel dimension 
+        out = torch.cat([h(x) for h in self.heads], dim=-1) # dim -1 means we are concatanating over the channel dimension 
+        return self.project(out)
 
 class FeedForward(nn.Module):
     """ a simple linear layer followed by a non linearity """
@@ -104,8 +105,9 @@ class FeedForward(nn.Module):
     def __init__(self, n_embed):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(n_embed, n_embed),
-            nn.ReLU()
+            nn.Linear(n_embed, 4 * n_embed), # here 4 comes from the paper
+            nn.ReLU(),
+            nn.Linear(4 * n_embed, n_embed)
         )
     def forward(self, x):
         return self.net(x)
@@ -124,10 +126,13 @@ class TransformerBlock(nn.Module):
         self.ffwrd = FeedForward(n_embed=n_embed)
     
     def forward(self, x):
-        x = self.sa_heads(x)
+        # doing only multi headed attention and feed forward layer is good but not enough,
+        # as the network gets longer and longer the optimization does not work as good 
+        # so we add skip connection so that gradient can flow unimpeded.
+        x = x + self.sa_heads(x)
         # we went too fast calculating the logits, the tokens looked at each other but
         # did not have time to think on what to make of it, hence we are adding feed forward layer
-        x = self.ffwrd(x) # this is per token level 
+        x = x + self.ffwrd(x) # this is per token level 
         return x
 
 # super simple bigram model
