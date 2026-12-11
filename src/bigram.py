@@ -6,8 +6,8 @@ from torch.nn import functional as F
 batch_size = 32 # how many independent sequences will we process in parallel?
 block_size = 8 # what is the maximum context length for predictions?
 max_iters = 3000
-eval_interval = 300
-learning_rate = 1e-2
+eval_interval = 500
+learning_rate = 1e-3 # self attention cannot tolerate very very high learning rates
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 eval_iters = 200
 n_embed = 32 
@@ -59,6 +59,38 @@ def estimate_loss():
     model.train()
     return out
 
+class Head(nn.Module):
+    """ one head of self-attention """
+    def __init__(self, head_size):
+        super().__init__()
+        self.key = nn.Linear(n_embed, head_size, bias=False)
+        self.query = nn.Linear(n_embed, head_size, bias=False)
+        self.value = nn.Linear(n_embed, head_size, bias=False)
+        self.register_buffer('tril', torch.tril(torch.ones(block_size, block_size)))
+
+    def forward(self, x):
+        B, T, C = x.shape
+
+        k = self.key(x) # (B, T, head_size)
+        q = self.query(x) # (B, T, head_size)
+
+        # compute attention scores("affinities")
+        # scaled attention since it is normalized
+        wei = q @ k.transpose(-2, -1) * C**-0.5 # normalized by the square root of the n_embed(C)
+        wei = wei.masked_fill(self.tril[:T, :T] == 0, float('-inf')) # B, T, T -> decoder block (future does not communicate to past)
+        wei = F.softmax(wei, dim = -1) # B, T, T
+
+        # perform weighted aggregation of the values
+        v = self.value(x) # (B, T, head_size)
+        
+        out = wei @ v # (B, T, T) @ (B, T, head_size) -> (B, T, head_size)
+
+        return out
+
+    
+
+
+
 # super simple bigram model
 class BigramLanguageModel(nn.Module):
 
@@ -75,13 +107,20 @@ class BigramLanguageModel(nn.Module):
         # So we have a probablity assigned to each token in our vocabulary hence we are going from a token embedding to the vocab size 
         self.lm_head = nn.Linear(n_embed, vocab_size)
 
+        # single attention head
+        self.sa_head = Head(n_embed)
+
     def forward(self, idx, targets=None):
+
+        B, T = idx.shape
 
         # idx and targets are both (B,T) tensor of integers
         token_embeddings = self.token_embedding_table(idx) # (B,T,C) -> C = n_embed
         pos_embeddings = self.position_embedding_table(torch.arange(T, device=device)) # (T, C)
 
         x =  token_embeddings + pos_embeddings # (B, T, C) -> broadcasting happens while summing (B, T, C) + (T, C)
+        
+        x = self.sa_head(x) # apply one head of self attention (B, T, C)
         logits = self.lm_head(x) # (B,T,vocab_size)
 
         if targets is None:
@@ -97,8 +136,10 @@ class BigramLanguageModel(nn.Module):
     def generate(self, idx, max_new_tokens):
         # idx is (B, T) array of indices in the current context
         for _ in range(max_new_tokens):
+            # crop idx to block_size tokens
+            idx_cond = idx[:, -block_size:]
             # get the predictions
-            logits, _ = self(idx)
+            logits, _ = self(idx_cond)
             # focus only on the last time step
             logits = logits[:, -1, :] # becomes (B, C)
             # apply softmax to get probabilities
@@ -109,7 +150,7 @@ class BigramLanguageModel(nn.Module):
             idx = torch.cat((idx, idx_next), dim=1) # (B, T+1)
         return idx
 
-model = BigramLanguageModel(vocab_size)
+model = BigramLanguageModel()
 m = model.to(device)
 
 # create a PyTorch optimizer
