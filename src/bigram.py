@@ -5,7 +5,7 @@ from torch.nn import functional as F
 # hyperparameters
 batch_size = 32 # how many independent sequences will we process in parallel?
 block_size = 8 # what is the maximum context length for predictions?
-max_iters = 3000
+max_iters = 5000
 eval_interval = 500
 learning_rate = 1e-3 # self attention cannot tolerate very very high learning rates
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
@@ -88,7 +88,15 @@ class Head(nn.Module):
         return out
 
     
+# Multihead attention (run multiple self attention blocks in parallel)
+class MultiHeadAttention(nn.Module):
+    """ Multiple head of self-attention in parallel """
+    def __init__(self, num_heads, head_size):
+        super().__init__()
+        self.heads = nn.ModuleList([Head(head_size=head_size) for _ in range(num_heads)])
 
+    def forward(self, x):
+        return torch.cat([h(x) for h in self.heads], dim=-1) # dim -1 means we are concatanating over the channel dimension 
 
 
 # super simple bigram model
@@ -107,8 +115,8 @@ class BigramLanguageModel(nn.Module):
         # So we have a probablity assigned to each token in our vocabulary hence we are going from a token embedding to the vocab size 
         self.lm_head = nn.Linear(n_embed, vocab_size)
 
-        # single attention head
-        self.sa_head = Head(n_embed)
+        # Multihead attention 
+        self.sa_heads = MultiHeadAttention(4, n_embed // 4)
 
     def forward(self, idx, targets=None):
 
@@ -120,7 +128,7 @@ class BigramLanguageModel(nn.Module):
 
         x =  token_embeddings + pos_embeddings # (B, T, C) -> broadcasting happens while summing (B, T, C) + (T, C)
         
-        x = self.sa_head(x) # apply one head of self attention (B, T, C)
+        x = self.sa_heads(x) # apply one head of self attention (B, T, C)
         logits = self.lm_head(x) # (B,T,vocab_size)
 
         if targets is None:
