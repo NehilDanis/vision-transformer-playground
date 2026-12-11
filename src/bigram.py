@@ -124,15 +124,20 @@ class TransformerBlock(nn.Module):
         super().__init__()
         self.sa_heads = MultiHeadAttention(num_heads=num_heads, head_size=n_embed // num_heads)
         self.ffwrd = FeedForward(n_embed=n_embed)
+
+        # per token feature, normalizes the features per token unit gaussian
+        self.layer_norm1 = nn.LayerNorm(n_embed)
+        self.layer_norm2 = nn.LayerNorm(n_embed)
+
     
     def forward(self, x):
         # doing only multi headed attention and feed forward layer is good but not enough,
         # as the network gets longer and longer the optimization does not work as good 
         # so we add skip connection so that gradient can flow unimpeded.
-        x = x + self.sa_heads(x)
+        x = x + self.sa_heads(self.layer_norm1(x))
         # we went too fast calculating the logits, the tokens looked at each other but
         # did not have time to think on what to make of it, hence we are adding feed forward layer
-        x = x + self.ffwrd(x) # this is per token level 
+        x = x + self.ffwrd(self.layer_norm2(x)) # this is per token level 
         return x
 
 # super simple bigram model
@@ -154,7 +159,8 @@ class BigramLanguageModel(nn.Module):
         self.blocks = nn.Sequential(
             TransformerBlock(num_heads=4, n_embed=n_embed),
             TransformerBlock(num_heads=4, n_embed=n_embed),
-            TransformerBlock(num_heads=4, n_embed=n_embed)
+            TransformerBlock(num_heads=4, n_embed=n_embed),
+            nn.LayerNorm(n_embed)
         )
 
     def forward(self, idx, targets=None):
